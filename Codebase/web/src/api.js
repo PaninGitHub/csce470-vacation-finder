@@ -1,11 +1,12 @@
-// Address of the backend (uvicorn --app-dir src api.main:app --port 8000, run from Codebase/)
-const BASE = (import.meta.env.VITE_API_URL || 'https://vacafinder.din-homelab.online').replace(/\/+$/, '')
+// Address of the backend. Empty means same origin: Netlify proxies /api/* to the backend (see netlify.toml)
+// and the Vite dev server proxies it to localhost:8000 (see vite.config.js)
+const BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
 // Set VITE_RANKER=BM25 to skip loading the embedding model while developing
 const RANKER = import.meta.env.VITE_RANKER
 
 async function getJson(path, params = {}) {
-  const url = new URL(BASE + path)
+  const url = new URL(BASE + path, window.location.origin)
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') {
       url.searchParams.set(key, value)
