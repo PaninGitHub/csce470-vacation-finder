@@ -3,6 +3,13 @@
   command = "npm run build"
   publish = "dist"
 
+# Proxy the API through Netlify so browsers only talk to netlify.app
+[[redirects]]
+  from = "/api/*"
+  to = "https://vacafinder.din-homelab.online/api/:splat"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"
