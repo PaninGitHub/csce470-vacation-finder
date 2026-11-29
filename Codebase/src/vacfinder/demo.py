@@ -19,7 +19,8 @@ def build_docs(places):
 	for gmap_id, info in places.items():
 		if len(info["texts"]) == 0:
 			continue
-		big_text = clean(" ".join(info["texts"]))
+		# Clean each review on its own, so a translated review doesn't cut off the ones after it
+		big_text = " ".join(clean(t) for t in info["texts"])
 		docs[gmap_id] = tokenize(big_text)
 	return docs
 
