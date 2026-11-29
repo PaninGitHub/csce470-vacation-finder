@@ -28,6 +28,8 @@ class Searcher:
 
 		# Endpoints run in a threadpool, so loading and evicting regions must not overlap
 		self.lock = threading.RLock()
+		# One lock per region, held while its dense index is built (see get_dense)
+		self.build_locks = {}
 
 	def get_places(self, region):
 		# Loads a region file the first time it is asked for
@@ -54,9 +56,12 @@ class Searcher:
 	def get_tokens(self, place):
 		# Name, categories and reviews all count, tokenized once per place
 		if place["id"] not in self.tokens:
-			text = place["name"] + " " + " ".join(place["categories"]) + " " + " ".join(place["texts"])
+			# Clean each review on its own: clean() drops everything after "(Original)",
+			# so cleaning the joined text would lose every review after a translated one
+			reviews = " ".join(clean(t) for t in place["texts"])
+			text = place["name"] + " " + " ".join(place["categories"]) + " " + reviews
 			# Interned, so every place shares one copy of each word
-			self.tokens[place["id"]] = [sys.intern(w) for w in tokenize(clean(text))]
+			self.tokens[place["id"]] = [sys.intern(w) for w in tokenize(text)]
 		return self.tokens[place["id"]]
 
 	def get_dense(self, region):
@@ -64,20 +69,29 @@ class Searcher:
 		with self.lock:
 			if region in self.dense_indexes:
 				return self.dense_indexes[region]
-			places = self.get_places(region)
+			build_lock = self.build_locks.setdefault(region, threading.Lock())
 
-		# Encoding runs without lock due to it otherwie bieng slow
-		docs = {}
-		for p in places:
-			docs[p["id"]] = {"texts": p["texts"], "ratings": []}
-		cache_path = os.path.join(self.cache_dir, region + "_dense.npz")
-		index = DenseIndex(docs, cache_path=cache_path, model=self.model)
+		# Only one thread builds a region. Others asking for the same region wait here and then
+		# reuse its index, instead of all spending minutes encoding it and writing the same cache file.
+		# Building holds only this region's lock, so other regions and BM25 searches keep going.
+		# Lock order is always build_lock then self.lock, so they can't deadlock
+		with build_lock:
+			with self.lock:
+				if region in self.dense_indexes:
+					return self.dense_indexes[region]
+				places = self.get_places(region)
 
-		with self.lock:
-			# Only keep if region isn't evicted
-			if region in self.regions:
-				self.dense_indexes[region] = index
-		return index
+			docs = {}
+			for p in places:
+				docs[p["id"]] = {"texts": p["texts"], "ratings": []}
+			cache_path = os.path.join(self.cache_dir, region + "_dense.npz")
+			index = DenseIndex(docs, cache_path=cache_path, model=self.model)
+
+			with self.lock:
+				# Only keep if region isn't evicted
+				if region in self.regions:
+					self.dense_indexes[region] = index
+			return index
 
 	def search(self, query, candidates, ranker="Hybrid", k=20):
 		# candidates: list of place dicts. Returns [(place, score)] best first
@@ -140,13 +154,16 @@ class Searcher:
 				best_text = text
 
 		if best_text is None:
+			# Closest chunk to the query, if the region's dense index is loaded and the query has words
 			dense = self.dense_indexes.get(self.place_region.get(place["id"]))
-			if dense is not None and dense.best_chunk_text(place["id"]) is not None:
-				best_text = dense.best_chunk_text(place["id"])
-			elif len(place["texts"]) > 0:
-				best_text = place["texts"][0]
-			else:
+			if dense is not None and len(query_tokens) > 0:
+				best_text = dense.best_chunk_text(place["id"], query)
+
+		# Otherwise just the first review
+		if best_text is None:
+			if len(place["texts"]) == 0:
 				return ""
+			best_text = place["texts"][0]
 
 		text = clean(best_text)
 		if len(text) > 300:
